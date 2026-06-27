@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pulseguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pulseguard}
+      POSTGRES_DB: ${POSTGRES_DB:-pulseguard}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pulseguard} -d ${POSTGRES_DB:-pulseguard}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+
+  db-init:
+    build: .
+    command: python scripts/wait_for_db.py
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  ingestion:
+    build: .
+    command: python services/ingest_runner.py
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  sla-evaluator:
+    build: .
+    command: python services/sla_runner.py
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  triage:
+    build: .
+    command: python services/triage_runner.py
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  dashboard:
+    build: .
+    command: streamlit run dashboard/app.py --server.port=8501 --server.address=0.0.0.0
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+    ports:
+      - "8501:8501"
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pgdata:
